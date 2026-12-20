@@ -59,25 +59,15 @@ on:
         type: boolean
         default: false
       summary_profile:
-        description: "构建总结档案：kernel=通用内核工作流；fastbuild=6.12.69 快速构建；mi15=小米系专用 6.6.118（选项集各异）"
+        description: "构建总结档案：kernel=通用内核工作流；fastbuild=6.12.69 快速构建；mi15=小米系专用 6.6 快速构建（选项集各异）"
         required: false
         type: string
         default: "kernel"
-      builtin_dtb:
-        description: "内置 DTB 开关（仅用于构建总结展示；小米系刷入时丢弃原 kernel_dtb 并清理 memcomp）"
+      kernel_version:
+        description: "内核构建版本（仅用于构建总结展示）"
         required: false
-        type: boolean
-        default: true
-      hybrid_ufs:
-        description: "hybrid UFS 开关（仅用于构建总结展示；开启时向 gki_defconfig 追加 CONFIG_F2FS_FS_HYBRID_UFS=y）"
-        required: false
-        type: boolean
-        default: true
-      stock_align:
-        description: "对齐原厂内核环境开关（仅用于构建总结展示；关闭后不关 MODULE_SIG_PROTECT、不屏蔽模块 CRC 比较）"
-        required: false
-        type: boolean
-        default: true
+        type: string
+        default: "6.6.118"
       use_lz4:
         required: false
         type: boolean
@@ -104,7 +94,7 @@ on:
         type: boolean
         default: false
       kernel_suffix:
-        description: "内核后缀（仅用于构建总结展示）"
+        description: "内核后缀/完整 uname（仅用于构建总结展示；6.6.144 填完整 uname）"
         required: false
         type: string
         default: ""
@@ -123,7 +113,7 @@ on:
         type: string
         default: ""
       build_time:
-        description: "自定义构建时间（留空=自动获取当前北京时间）"
+        description: "自定义构建时间（留空：通用工作流取当前北京时间，快速构建取内置默认）"
         required: false
         type: string
         default: ""
@@ -204,9 +194,10 @@ jobs:
             # 的仓库缓存（restore 在上一步），只做增量 fetch；版本按 origin/main 计。
             if [ -d KernelSU/.git ]; then
               echo "命中 KernelSU 仓库缓存，增量抓取最新提交"
-              git -C KernelSU fetch -q origin '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*'
+              git -C KernelSU remote set-url origin https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git
+              git -C KernelSU fetch -q --prune --force origin '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*'
             else
-              git clone --filter=blob:none --no-checkout https://codeberg.org/ShirkNeko/SukiSU.git KernelSU
+              git clone --filter=blob:none --no-checkout https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git KernelSU
             fi
           elif [ "${{ inputs.kernelsu_variant }}" == "BakaSU" ]; then
             echo "This is the BakaSU variant"
@@ -265,15 +256,15 @@ jobs:
           esac
           echo "构建通道: $CHANNEL_RAW -> $CHANNEL_KIND (pin_mode=$PIN_MODE)"
 
-          # 上游仓库：SukiSU-Nova 的源码 2026-12-08 起在 Codeberg（codeberg.org/ShirkNeko/SukiSU），
-          # 版本公式与管理器 versionCode 都在那里更新；GitHub 上的 SukiSU-Nova/SukiSU-Nova
-          # 只是停在改名前的镜像，版本号会整体偏高。旧自建 Forgejo 仅兜底用。
+          # 上游仓库：SukiSU-Nova 源码在官方 Forgejo（git.nya.shirkneko.top:20003/shirkneko/SukiSU），
+          # 发行物 APK（正式版与滚动 manager-ci）统一托管在 codeberg.org/zako_nya/SukiSU
+          # （Forgejo 侧 Release 仅保留指向 Codeberg 的跳转链接，不附带 APK）。
           case "${{ inputs.kernelsu_variant }}" in
             "SukiSU-Nova")
-              REPO="ShirkNeko/SukiSU"
+              REPO="shirkneko/SukiSU"
               PREF="universal"
-              API_BASE="https://codeberg.org/api/v1/repos/ShirkNeko/SukiSU"
-              GIT_URL="https://codeberg.org/ShirkNeko/SukiSU.git"
+              API_BASE="https://codeberg.org/api/v1/repos/zako_nya/SukiSU"
+              GIT_URL="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git"
               AUTH_HEADER=""
               ;;
             "BakaSU")
@@ -301,33 +292,21 @@ jobs:
           } >> "$GITHUB_ENV"
 
           if [ "$CHANNEL_KIND" != "release" ]; then
-            # SukiSU-Nova 的测试版管理器来源：Codeberg 的 manager-ci Release（APK 附件），
-            # 取不到再退回旧自建 Forgejo 的 Actions 产物（兜底，只保留 7 天）。
-            CB_CODE=000
             if [ "${{ inputs.kernelsu_variant }}" = "SukiSU-Nova" ]; then
-              # 发行仓库已迁到 codeberg.org/zako_nya/SukiSU；这里探一下可达性，留给后面的回退判断。
               CB_CODE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 20 \
                 "https://codeberg.org/api/v1/repos/zako_nya/SukiSU/releases/tags/manager-ci" 2>/dev/null || true)
               [ -n "$CB_CODE" ] || CB_CODE=000
               if [ "$CB_CODE" = "200" ]; then
                 echo "Codeberg manager-ci Release 可访问"
               else
-                echo "::warning title=Codeberg 不可访问::manager-ci Release 返回 HTTP $CB_CODE，最新通道只能退回 Forgejo 上未过期的旧产物"
-              fi
-            fi
-            # 两者都拿不到时退回正式版 Release，避免本次构建没有管理器。
-            if [ "${{ inputs.kernelsu_variant }}" = "SukiSU-Nova" ] && [ "${CB_CODE:-000}" != "200" ]; then
-              ART_COUNT=$(curl -s --fail --max-time 30 "https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU/actions/artifacts?limit=50" 2>/dev/null \
-                | jq "[ .[] | select(.name == \"sukisu-manager\" and (.expired | not)) ] | length" 2>/dev/null || echo 0)
-              if [ "${ART_COUNT:-0}" -eq 0 ]; then
-                echo "::warning title=最新通道回退::Codeberg 与旧 Forgejo 都没有可用的测试版管理器，本次改用正式版 Release"
+                echo "::warning title=最新通道回退::Codeberg manager-ci Release 返回 HTTP $CB_CODE，本次改用正式版 Release"
                 CHANNEL_KIND="release"; PIN_MODE="pin"
                 echo "CHANNEL_KIND=$CHANNEL_KIND" >> "$GITHUB_ENV"
                 echo "PIN_MODE=$PIN_MODE" >> "$GITHUB_ENV"
               fi
             fi
             if [ "$CHANNEL_KIND" != "release" ]; then
-              echo "最新通道：内核锁定默认分支 HEAD，管理器取与 HEAD 版本一致的最新构建"
+              echo "最新通道：管理器取最新 CI 构建，内核锁定该构建提交"
               exit 0
             fi
           fi
@@ -426,9 +405,6 @@ jobs:
             echo "REL_APK_URL=$REL_APK_URL"
           } >> "$GITHUB_ENV"
 
-          if [ "$REL_PRE" = "true" ]; then
-            echo "::notice::上游无正式版，选用最新预发布版 $REL_TAG"
-          fi
           echo "正式通道：Release $REL_TAG (${REL_COMMIT:0:8})，管理器 ${REL_APK_NAME:-无 APK 附件，仅锁定对应内核提交}"
 
       - name: 添加 KernelSU
@@ -500,8 +476,7 @@ jobs:
           MANAGER_VER="${{ steps.add_KSU.outputs.managerVer }}"
           [ -n "$MANAGER_VER" ] || MANAGER_VER="未获取"
 
-          # SukiSU-Nova 跳过「选择管理器来源」步骤，CHANNEL_KIND 从未写入 env；
-          # 与 add_KSU 的兜底一致，直接按输入判断通道
+          # 若「选择管理器来源」步骤未写入 CHANNEL_KIND，按输入兜底判断通道
           CHANNEL_KIND="${CHANNEL_KIND:-}"
           if [ -z "$CHANNEL_KIND" ]; then
             case "${{ inputs.build_channel }}" in
@@ -564,21 +539,6 @@ jobs:
           [ -n "$SUFFIX_ROW" ] || SUFFIX_ROW="默认"
           FB_TIME_ROW="${{ inputs.build_time }}"
           [ -n "$FB_TIME_ROW" ] || FB_TIME_ROW="内置默认（Mon Jul 20 18:34:35 UTC 2026）"
-          if [ "${{ inputs.builtin_dtb }}" = "true" ]; then
-            DTB_ROW="✅ 启用（丢弃原 kernel_dtb + 清理 memcomp 参数）"
-          else
-            DTB_ROW="➖ 关闭"
-          fi
-          if [ "${{ inputs.hybrid_ufs }}" = "true" ]; then
-            HUF_ROW="✅ 启用（CONFIG_F2FS_FS_HYBRID_UFS=y）"
-          else
-            HUF_ROW="➖ 关闭"
-          fi
-          if [ "${{ inputs.stock_align }}" = "true" ]; then
-            ALIGN_ROW="✅ 启用（MODULE_SIG_PROTECT=off + 屏蔽模块 CRC 比较）"
-          else
-            ALIGN_ROW="➖ 关闭"
-          fi
           if { [ "$PROFILE" = "fastbuild" ] || [ "$PROFILE" = "mi15" ]; } && [ "$VARIANT" != "SukiSU-Nova" ]; then
             case "$KPM_ROW" in
               *关闭*) : ;;
@@ -609,12 +569,10 @@ jobs:
               echo "| NoMount 挂载元模块 | $NOMOUNT_ROW |"
               echo "| ccache缓存更新 | $(flag "${{ inputs.ccache_update }}") |"
               echo "| ccache 调试日志 | $(flag "${{ inputs.ccache_debug }}") |"
-              echo "| 内核后缀 | $SUFFIX_ROW |"
+              echo "| 内核后缀/完整 uname | $SUFFIX_ROW |"
               echo "| 自定义构建时间 | $FB_TIME_ROW |"
             elif [ "$PROFILE" = "mi15" ]; then
-              echo "| 内置 DTB | $DTB_ROW |"
-              echo "| hybrid UFS | $HUF_ROW |"
-              echo "| 对齐原厂内核环境 | $ALIGN_ROW |"
+              echo "| 内核构建版本 | ${{ inputs.kernel_version }} |"
               echo "| SUSFS | $SUS_ROW |"
               echo "| KPM | $KPM_ROW |"
               echo "| BBR 算法 | $BBR_ROW |"
@@ -623,7 +581,7 @@ jobs:
               echo "| NoMount 挂载元模块 | $NOMOUNT_ROW |"
               echo "| ccache缓存更新 | $(flag "${{ inputs.ccache_update }}") |"
               echo "| ccache 调试日志 | $(flag "${{ inputs.ccache_debug }}") |"
-              echo "| 内核后缀 | $SUFFIX_ROW |"
+              echo "| 内核后缀/完整 uname | $SUFFIX_ROW |"
               echo "| 自定义构建时间 | $FB_TIME_ROW |"
             else
               echo "| SUSFS | $SUS_ROW |"
