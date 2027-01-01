@@ -8,6 +8,8 @@ GUARDS = (
     "#if defined(__aarch64__)\n",
     # FinaSU v2.2.3 also excludes the standalone backend when SUS_PATH is enabled.
     "#if defined(__aarch64__) && !defined(CONFIG_KSU_SUSFS_SUS_PATH)\n",
+    # Since 079998fd the backend also requires the openat2 syscall number.
+    "#if defined(__aarch64__) && defined(__NR_openat2) && !defined(CONFIG_KSU_SUSFS_SUS_PATH)\n",
 )
 DISABLED = "#if 0 /* Standalone FinaSU Path Hide disabled */\n"
 
